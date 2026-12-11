@@ -1,3 +1,5 @@
+<img src="assets/betterpipe-icon.png" alt="BetterPipe icon: a phone with a red play button" width="128" style="image-rendering: pixelated">
+
 # BetterPipe
 
 [![Downloads](https://img.shields.io/github/downloads/SpiritEXEWasTaken/BetterPipe/total?label=downloads&color=2185A6)](https://github.com/SpiritEXEWasTaken/BetterPipe/releases)

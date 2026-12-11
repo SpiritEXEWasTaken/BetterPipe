@@ -1,5 +1,6 @@
 package org.schabi.newpipe.pipevr
 
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
@@ -8,6 +9,7 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -23,6 +25,10 @@ import org.schabi.newpipe.util.ThemeHelper
 /**
  * PipeVR: shows a code to enter at yt.be/activate (or a QR code to scan with a phone), then
  * waits for the user to approve the sign-in, like the YouTube TV app.
+ *
+ * BetterPipe: the code column and the QR code sit side by side on a wide screen, and one above
+ * the other on a phone held upright. The layout is rebuilt when the screen turns, so the sign-in
+ * keeps running and does not ask for a new code.
  */
 class YouTubeSignInActivity : AppCompatActivity() {
     @Volatile
@@ -32,6 +38,15 @@ class YouTubeSignInActivity : AppCompatActivity() {
     private lateinit var qrView: ImageView
     private lateinit var statusView: TextView
 
+    // what the current code and status are, so a rebuilt layout shows the same thing
+    private var currentCode: String? = null
+    private var currentQr: Bitmap? = null
+    private var currentStatus: CharSequence? = null
+
+    /** true when there is no room for two columns: a phone held upright */
+    private val isNarrowLayout: Boolean
+        get() = resources.configuration.screenWidthDp < 600
+
     override fun onCreate(savedInstanceState: Bundle?) {
         Localization.assureCorrectAppLanguage(this)
         super.onCreate(savedInstanceState)
@@ -39,6 +54,11 @@ class YouTubeSignInActivity : AppCompatActivity() {
         title = getString(R.string.pipevr_sign_in_title)
         setContentView(buildLayout())
         Thread(::signInLoop, "PipeVR-sign-in").start()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        setContentView(buildLayout())
     }
 
     override fun onDestroy() {
@@ -57,11 +77,13 @@ class YouTubeSignInActivity : AppCompatActivity() {
     }
 
     private fun buildLayout(): ViewGroup {
+        val narrow = isNarrowLayout
         val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
+            orientation = if (narrow) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setPadding(dp(32), dp(32), dp(32), dp(32))
+            setPadding(dp(if (narrow) 16 else 32), dp(24), dp(if (narrow) 16 else 32), dp(24))
         }
+
         val left = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -79,14 +101,14 @@ class YouTubeSignInActivity : AppCompatActivity() {
             setText(R.string.pipevr_sign_in_step2)
             setPadding(0, dp(16), 0, 0)
         })
-        codeView = text(44f, bold = true).apply {
-            text = "…"
+        codeView = text(if (narrow) 34f else 44f, bold = true).apply {
+            text = currentCode ?: "…"
             letterSpacing = 0.1f
             setTextIsSelectable(true)
         }
         left.addView(codeView)
         statusView = text(16f).apply {
-            setText(R.string.pipevr_sign_in_getting_code)
+            setText(currentStatus ?: getString(R.string.pipevr_sign_in_getting_code))
             setPadding(0, dp(24), 0, dp(16))
         }
         left.addView(statusView)
@@ -94,27 +116,50 @@ class YouTubeSignInActivity : AppCompatActivity() {
             setText(R.string.cancel)
             setOnClickListener { finish() }
         })
-        row.addView(left, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        if (narrow) {
+            row.addView(left, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ))
+        } else {
+            row.addView(left, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
 
         val right = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(dp(32), 0, 0, 0)
+            setPadding(0, dp(if (narrow) 24 else 0), 0, 0)
+            if (!narrow) setPadding(dp(32), 0, 0, 0)
         }
         qrView = ImageView(this)
-        right.addView(qrView, LinearLayout.LayoutParams(dp(260), dp(260)))
+        currentQr?.let { qrView.setImageBitmap(it) }
+        val qrSize = dp(if (narrow) 200 else 260)
+        right.addView(qrView, LinearLayout.LayoutParams(qrSize, qrSize))
         right.addView(text(14f).apply {
             setText(R.string.pipevr_sign_in_scan)
             setPadding(0, dp(8), 0, 0)
         })
-        row.addView(right)
+        if (narrow) {
+            row.addView(right, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ))
+        } else {
+            row.addView(right)
+        }
+
         return ScrollView(this).apply {
             isFillViewport = true
-            addView(row)
+            addView(row, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ))
         }
     }
 
     private fun ui(block: () -> Unit) = runOnUiThread { if (!isFinishing) block() }
+
+    private fun setStatus(message: CharSequence) {
+        currentStatus = message
+        ui { statusView.text = message }
+    }
 
     private fun signInLoop() {
         var errors = 0
@@ -122,16 +167,20 @@ class YouTubeSignInActivity : AppCompatActivity() {
             val code = try {
                 YouTubeTvAuth.requestDeviceCode(this)
             } catch (e: Exception) {
-                ui { statusView.text = getString(R.string.pipevr_sign_in_error, e.message) }
+                setStatus(getString(R.string.pipevr_sign_in_error, e.message))
                 if (++errors > 5) return
                 sleep(5_000)
                 continue
             }
             val qr = makeQr(code.qrUrl)
+            currentCode = code.userCode
+            currentQr = qr
+            val waiting = getString(R.string.pipevr_sign_in_waiting)
+            currentStatus = waiting
             ui {
                 codeView.text = code.userCode
                 qrView.setImageBitmap(qr)
-                statusView.setText(R.string.pipevr_sign_in_waiting)
+                statusView.text = waiting
             }
             var interval = code.intervalSeconds * 1000L
             val deadline = System.currentTimeMillis() + code.expiresInSeconds * 1000L
@@ -147,15 +196,12 @@ class YouTubeSignInActivity : AppCompatActivity() {
                     YouTubeTvAuth.TokenResult.SlowDown -> interval += 5_000
                     YouTubeTvAuth.TokenResult.Expired -> break // get a new code
                     YouTubeTvAuth.TokenResult.Denied -> {
-                        ui { statusView.setText(R.string.pipevr_sign_in_denied) }
+                        setStatus(getString(R.string.pipevr_sign_in_denied))
                         return
                     }
                     is YouTubeTvAuth.TokenResult.Error -> {
                         if (++errors > 20) {
-                            ui {
-                                statusView.text =
-                                    getString(R.string.pipevr_sign_in_error, result.message)
-                            }
+                            setStatus(getString(R.string.pipevr_sign_in_error, result.message))
                             return
                         }
                     }
@@ -165,7 +211,7 @@ class YouTubeSignInActivity : AppCompatActivity() {
     }
 
     private fun finishSignIn(token: YouTubeTvAuth.TokenResult.Success) {
-        ui { statusView.setText(R.string.pipevr_sign_in_loading_channels) }
+        setStatus(getString(R.string.pipevr_sign_in_loading_channels))
         try {
             YouTubeAccountManager.addSignedInGoogleAccount(token)
             ui {
@@ -173,7 +219,7 @@ class YouTubeSignInActivity : AppCompatActivity() {
                 finish()
             }
         } catch (e: Exception) {
-            ui { statusView.text = getString(R.string.pipevr_sign_in_error, e.message) }
+            setStatus(getString(R.string.pipevr_sign_in_error, e.message))
         }
     }
 
